@@ -292,3 +292,9 @@ them.
     that needs approval is not a safety stop.
   - CI: every push had failed at Install (setup-uv already creates `.venv`). Fixed with
     `uv venv --clear`.
+- 2026-12-27: **First version of the "Will it fit?" app (ADR-0011), docs/app.md.**
+  - `roomlayout.app`: one self-contained page (listing screenshot, three measurements,
+    verdict, 3D room, AI helper) and a local server that builds a 3D room from photos.
+  - Room from photos tested on 3 ARKitScenes rooms: one good, one rough, one unreliable.
+    Photos set the look; the tape measure sets every size.
+  - Next: photos and listings from real users, then product photo to 3D model (GPU).

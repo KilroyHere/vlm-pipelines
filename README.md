@@ -8,6 +8,7 @@ what to change when nothing does (ADR-0009, ADR-0010).
 - [Architecture](docs/ARCHITECTURE.md): full pipeline and v1 scope
 - [Project plan](docs/PROJECT_PLAN.md): workstreams, milestones, risks, status
 - [Data contracts](docs/contracts.md): frames, units, schema, constraint vocabulary
+- [Phone app](docs/app.md): the "Will it fit?" page and the 3D room from photos
 - ["Will it fit?"](docs/fit.md): listing-size boxes, fit check and advice
 - [RoomPlan ingest](docs/ingest.md), [request parsing](docs/vlm.md),
   [rule library](docs/constraints.md), [solver](docs/solver.md), [assets](docs/assets.md)
@@ -22,6 +23,8 @@ src/roomlayout/solver/       layout search
 src/roomlayout/assets/       mesh normalization + listing-size boxes
 src/roomlayout/pipeline.py   scan -> empty room -> furnish -> plan
 src/roomlayout/fit.py        "will it fit?" + advice
+src/roomlayout/app/          the "Will it fit?" web app + photo room server
+workers/                     out-of-process models (photo room)
 spikes/                      SAM 3D GPU harness, ARKitScenes e2e, fit baseline
 examples/problems/           LayoutProblem fixtures
 examples/products/           test products (listing sizes)
