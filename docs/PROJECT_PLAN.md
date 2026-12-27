@@ -306,5 +306,8 @@ them.
     pieces or bent the path (13.7 cm median, 53 cm at 90%). Trusting only pairs with >= 150
     inliers and starting from a phone-like focal length (0.8 x image width) fixed it: global
     mapping puts 173 frames in one model at 4.8 cm median, 6.1 cm at 90%. Matching is the
-    slow part (10 min on 4 cores). MapAnything on 24 frames: 29 cm median. Gaussian splats
-    on a GPU are not tried yet.
+    slow part (10 min on 4 cores). MapAnything on 24 frames: 29 cm median.
+  - Photo-real trial (`spikes/video_room`): Gaussian splats reach 31.1 dB PSNR on 22 held-out
+    frames in 4 min on a g5.xlarge with 0.5 M splats. Real-looking near the filmed path, broken
+    from above and where barely filmed, so the clean room stays the planning view. Next: hold
+    splats to the measured walls and floor, and put new furniture in the view.
