@@ -300,3 +300,11 @@ them.
   - Next: photos and listings from real users, then product photo to 3D model (GPU).
   - Photo room drawn as photo-textured surfaces instead of dots; the user's own furniture
     is hidden by default (only walls and floor, flattened onto the measured planes).
+  - Scanning stays in-house: no Polycam or other third-party scan service.
+  - Video tracking trial (one 80 s ARKitScenes room, 231 frames, pycolmap 4.2.1 on CPU,
+    scored against the iPad poses, which tracking never saw). Default settings split into
+    pieces or bent the path (13.7 cm median, 53 cm at 90%). Trusting only pairs with >= 150
+    inliers and starting from a phone-like focal length (0.8 x image width) fixed it: global
+    mapping puts 173 frames in one model at 4.8 cm median, 6.1 cm at 90%. Matching is the
+    slow part (10 min on 4 cores). MapAnything on 24 frames: 29 cm median. Gaussian splats
+    on a GPU are not tried yet.
