@@ -62,8 +62,9 @@ def model_output(sides, stretch=(1.0, 1.0, 1.0), noise=0.004):
 
 
 def surface(room, name):
-    c = round(COLOR[name] * 255)
-    return room.points[np.abs(room.colors[:, 0].astype(int) - c) <= 1]
+    v = np.concatenate([x.vertices for x in room.surfaces])
+    c = np.concatenate([x.colors for x in room.surfaces])
+    return v[np.abs(c[:, 0] - COLOR[name]) < 0.005]
 
 
 def test_align_recovers_the_measured_room_and_which_wall_is_which():
@@ -94,6 +95,29 @@ def test_missing_wall_is_reported_not_invented():
     sides = ["main", "left", "right"]  # nobody photographed the opposite wall
     room = align(*model_output(sides), sides, W, D)
     assert room.missing == ["opposite"] and room.quality == "partial"
+
+
+def test_walls_are_flat_and_overlaps_are_not_drawn_twice():
+    sides = ["main", "right", "opposite", "left"]
+    one = align(*model_output(sides, noise=0.02), sides, W, D)
+    wall = surface(one, "main")
+    assert np.percentile(np.abs(wall[:, 2]), 90) == 0  # flattened despite 2 cm of noise
+    twice = align(*model_output(sides * 2), sides * 2, W, D)
+
+    def area(room):
+        t = np.concatenate([x.vertices[x.faces] for x in room.surfaces])
+        return np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1).sum() / 2
+
+    shell = 2 * W * 2.3 + 2 * D * 2.3 + W * D
+    assert 0.6 * shell < area(align(*model_output(sides), sides, W, D)) < 1.35 * shell
+    assert twice.aspect == pytest.approx(120 / 90)
+
+
+def test_colours_for_unseen_parts():
+    sides = ["main", "right", "opposite", "left"]
+    room = align(*model_output(sides), sides, W, D)
+    assert room.color("floor", W, D) == "#e6e6e6"
+    assert room.color("walls", W, D) is not None
 
 
 def test_wrong_measurements_are_refused():
@@ -156,11 +180,14 @@ def test_photo_room_job_round_trip(server):
             break
         time.sleep(0.1)
     assert status["state"] == "done" and status["quality"] == "good"
-    raw = call(job + "/points")[1]
-    n = status["count"]
-    assert len(raw) == n * 9
-    xyz = np.frombuffer(raw, "<i2", n * 3).reshape(-1, 3) / 1000
+    raw = call(job + "/mesh")[1]
+    nv, nf = np.sum(status["photos"], axis=0)
+    assert len(status["photos"]) == 4 and len(raw) == nv * 10 + status["pad"] + nf * 12
+    xyz = np.frombuffer(raw, "<i2", nv * 3).reshape(-1, 3) / 1000
     assert xyz[:, 0].max() == pytest.approx(W, abs=0.05)
+    first = np.frombuffer(raw, "<u4", nf * 3, nv * 10 + status["pad"])[: status["photos"][0][1] * 3]
+    assert first.max() < status["photos"][0][0]
+    assert status["floor"] == "#e6e6e6"
 
 
 def test_server_refuses_bad_input_and_other_sites(server):

@@ -26,7 +26,10 @@ python -m roomlayout.app
 
 A worker is any command run as `<command> PHOTO_DIR OUT.npz`; the file format is in
 `run.py`. `photoroom.align` finds up, the walls and which wall is which (from the labelled
-photos), then stretches the cloud to the measured width and depth. The server listens on
+photos), then stretches the result to the measured width and depth. It returns one mesh per
+photo, flattened onto the measured walls and floor; the page drapes the photos over them and
+fills unseen parts with the room's own wall and floor colours. **Show my furniture** adds
+everything that isn't wall or floor; it is hidden at first and never counts in the fit check. The server listens on
 this computer only, refuses other sites, and deletes the photos after each run.
 
 ## Limits

@@ -298,3 +298,5 @@ them.
   - Room from photos tested on 3 ARKitScenes rooms: one good, one rough, one unreliable.
     Photos set the look; the tape measure sets every size.
   - Next: photos and listings from real users, then product photo to 3D model (GPU).
+  - Photo room drawn as photo-textured surfaces instead of dots; the user's own furniture
+    is hidden by default (only walls and floor, flattened onto the measured planes).

@@ -1,4 +1,4 @@
-"""Room photos -> a point cloud in the app's room frame, sized by tape measurements.
+"""Room photos -> textured surfaces in the app's room frame, sized by tape measurements.
 
 A reconstruction model (run out-of-process, ADR-0004) gives per-pixel 3D points and camera
 poses in an arbitrary frame at an unreliable scale. ``align`` turns that into the room:
@@ -6,7 +6,10 @@ poses in an arbitrary frame at an unreliable scale. ``align`` turns that into th
 1. up: the dominant near-horizontal surfaces, starting from the cameras' own up;
 2. walls: the dominant direction of vertical surfaces, modulo 90 degrees;
 3. which wall is which: each labelled photo faces the wall it is labelled with;
-4. size: the outermost wall planes are stretched to the measured width and depth.
+4. size: the outermost wall planes are stretched to the measured width and depth;
+5. surfaces (``_surfaces``): each photo becomes a mesh over its own pixel grid, flattened
+   onto the measured walls and floor, keeping the best view where photos overlap. The page
+   drapes the original photos over it.
 
 **The tape measure always wins.** The model only supplies the look, and never feeds the
 fit check. Output frame (three.js): x right along the main wall, y up, z from the main
@@ -26,7 +29,7 @@ FACING = {
     "opposite": np.array([0.0, 0.0, 1.0]),
     "left": np.array([-1.0, 0.0, 0.0]),
 }
-MAX_POINTS = 350_000
+MAX_VERTICES = 450_000  # sets the pixel stride
 MAX_MISMATCH = 0.3  # width and depth scales further apart than this: photos did not line up
 GOOD_MISMATCH = 0.08
 
@@ -36,9 +39,19 @@ class PhotoRoomError(ValueError):
 
 
 @dataclass
+class Surface:
+    """One photo's visible surface; ``uv`` is in the model's centre crop of the photo."""
+
+    vertices: np.ndarray  # (N, 3) meters
+    uv: np.ndarray  # (N, 2) 0..1, v down
+    faces: np.ndarray  # (M, 3) indices into this surface
+    colors: np.ndarray  # (N, 3) 0..1
+
+
+@dataclass
 class PhotoRoom:
-    points: np.ndarray  # (N, 3) float, meters
-    colors: np.ndarray  # (N, 3) uint8
+    surfaces: list[Surface]  # one per photo, in order (possibly empty)
+    aspect: float  # width / height of the crop that ``uv`` refers to
     missing: list[str] = field(default_factory=list)  # walls not seen
     mismatch: float | None = None  # width scale / depth scale - 1; None if one is unknown
 
@@ -48,10 +61,37 @@ class PhotoRoom:
             return "partial"
         return "good" if abs(self.mismatch) <= GOOD_MISMATCH else "rough"
 
-    def pack(self) -> bytes:
-        """N little-endian int16 xyz triples in millimeters, then N uint8 rgb triples."""
-        mm = np.clip(np.round(self.points * 1000), -32768, 32767).astype("<i2")
-        return mm.tobytes() + self.colors.astype(np.uint8).tobytes()
+    def color(self, side: str, width: float, depth: float) -> str | None:
+        """Median colour of the "floor" or of the "walls", to stand in for what no photo saw."""
+        v = np.concatenate([x.vertices for x in self.surfaces])
+        c = np.concatenate([x.colors for x in self.surfaces])
+        if side == "floor":
+            m = np.abs(v[:, 1]) < 0.02
+        else:
+            edge = np.minimum(np.minimum(v[:, 0], width - v[:, 0]),
+                              np.minimum(v[:, 2], depth - v[:, 2]))  # fmt: skip
+            m = (np.abs(edge) < 0.02) & (v[:, 1] > 1.2)
+        if m.sum() < 200:
+            return None
+        return "#" + "".join(f"{round(x * 255):02x}" for x in np.clip(np.median(c[m], 0), 0, 1))
+
+    def pack(self) -> tuple[dict, bytes]:
+        """Layout and little-endian data: int16 xyz (mm), uint16 uv (/65535), uint32 faces.
+
+        Each block covers all photos in order; ``photos`` gives [vertices, faces] per photo,
+        and face indices count from that photo's first vertex.
+        """
+        v = np.concatenate([x.vertices for x in self.surfaces])
+        uv = np.concatenate([x.uv for x in self.surfaces])
+        f = np.concatenate([x.faces for x in self.surfaces])
+        xyz = np.clip(np.round(v * 1000), -32768, 32767).astype("<i2").tobytes()
+        head = {
+            "photos": [[len(x.vertices), len(x.faces)] for x in self.surfaces],
+            "aspect": self.aspect,
+            "pad": -len(xyz) % 4,
+        }
+        body = xyz + b"\0" * head["pad"] + np.round(uv * 65535).astype("<u2").tobytes()
+        return head, body + f.astype("<u4").tobytes()
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -111,6 +151,79 @@ def _outer_plane(x: np.ndarray, along: np.ndarray, area: np.ndarray, total: floa
     return None
 
 
+def _flatten(p: np.ndarray, size: np.ndarray) -> np.ndarray:
+    """Pull points near the measured floor and walls onto them.
+
+    Flat within ``near``, easing back to unchanged at twice that, so nothing tears.
+    """
+    p = p.copy()
+    # above most furniture only the wall itself is this close, so reach further
+    wall = np.interp(p[:, 1], [1.0, 1.5], [0.13, 0.24])
+    for axis, at, near in ((1, 0, 0.07), (0, 0, wall), (0, size[0], wall),
+                           (2, 0, wall), (2, size[2], wall)):  # fmt: skip
+        d = p[:, axis] - at
+        p[:, axis] = at + np.sign(d) * np.clip(2 * (np.abs(d) - near), 0, np.abs(d))
+    return p
+
+
+def _surfaces(
+    grid: np.ndarray, mask: np.ndarray, colors: np.ndarray, cams: np.ndarray, size: np.ndarray
+) -> list[Surface]:
+    """Meshes from per-photo point grids already in the room frame.
+
+    ``size``: room width, height to keep and depth.
+    """
+    V, H, W = mask.shape
+    step = max(1, int(np.ceil(np.sqrt(V * H * W / MAX_VERTICES))))
+    P, M, C = grid[:, ::step, ::step].copy(), mask[:, ::step, ::step], colors[:, ::step, ::step]
+    v, u = np.mgrid[0:H:step, 0:W:step]
+    uv = np.stack([(u + 0.5) / W, (v + 0.5) / H], -1).reshape(-1, 2)
+    h, w = M.shape[1:]
+    idx = np.arange(h * w).reshape(h, w)
+    quad = [idx[:-1, :-1].ravel(), idx[1:, :-1].ravel(), idx[:-1, 1:].ravel(), idx[1:, 1:].ravel()]
+    F = np.concatenate([np.stack(quad[:3], 1), np.stack([quad[2], quad[1], quad[3]], 1)])
+
+    kept, oks = [], []
+    for i in range(V):
+        p, m = P[i].reshape(-1, 3), M[i].ravel()
+        m = m & (p > [-0.24, -0.12, -0.24]).all(1) & (p < size + [0.24, 0, 0.24]).all(1)
+        f = F[m[F].all(1)]
+        a, b, c = p[f[:, 0]], p[f[:, 1]], p[f[:, 2]]
+        n = _unit(np.cross(b - a, c - a))
+        mid = (a + b + c) / 3
+        ray = cams[i] - mid
+        dist = np.linalg.norm(ray, axis=1)
+        n *= np.sign((n * ray).sum(1, keepdims=True))
+        facing = (n * ray).sum(1) / dist
+        edge = np.max([np.linalg.norm(e, axis=1) for e in (b - a, c - b, a - c)], axis=0)
+        # a face stretched across a depth jump is not a surface (a pixel spans about 1.2 / W)
+        ok = (facing > 0.05) & (edge < 14 * step / W * dist)
+        oks.append(ok)
+        kept.append((_flatten(p, size), f, mid, facing / dist**2))
+    kept = [
+        (p, f[ok], p[f[ok]].mean(1), sc[ok]) for (p, f, _, sc), ok in zip(kept, oks, strict=True)
+    ]
+
+    # where photos overlap, each 15 cm cell goes to the photo that sees it best. Decided per
+    # photo and cell, not per face, so surfaces stay whole; near-ties stay, so seams don't open
+    mids = np.concatenate([k[2] for k in kept])
+    view = np.repeat(np.arange(V), [len(k[1]) for k in kept])
+    _, cell = np.unique(np.floor(mids / 0.15).astype(np.int32), axis=0, return_inverse=True)
+    pair = cell.ravel() * V + view
+    count = np.bincount(pair)
+    mean = np.bincount(pair, np.concatenate([k[3] for k in kept])) / np.maximum(count, 1)
+    mean[count < 4] = 0  # specks
+    mean = np.pad(mean, (0, -len(mean) % V)).reshape(-1, V)
+    good = mean >= np.maximum(0.6 * mean.max(1, keepdims=True), 1e-9)
+    keep = np.split(good.ravel()[pair], np.cumsum([len(k[1]) for k in kept])[:-1])
+
+    out = []
+    for i, ((p, f, _, _), mine) in enumerate(zip(kept, keep, strict=True)):
+        used, f = np.unique(f[mine], return_inverse=True)
+        out.append(Surface(p[used], uv[used], f.reshape(-1, 3), C[i].reshape(-1, 3)[used]))
+    return out
+
+
 def align(
     pts: np.ndarray,
     mask: np.ndarray,
@@ -119,8 +232,6 @@ def align(
     sides: list[str | None],
     width: float,
     depth: float,
-    *,
-    seed: int = 0,
 ) -> PhotoRoom:
     """Fit a reconstruction to a ``width`` x ``depth`` room.
 
@@ -198,15 +309,12 @@ def align(
     o = np.array([origin("left", "right", sx, width, 0), floor,
                   origin("main", "opposite", sz, depth, 2)])  # fmt: skip
     s = np.array([sx, np.sqrt(sx * sz), sz])
-    P = (pts[mask] @ R.T - o) * s
-    C = colors[mask]
-    lo, hi = np.array([-0.15, -0.1, -0.15]), np.array([width + 0.15, 2.3, depth + 0.15])
-    m = ((P > lo) & (P < hi)).all(1)
-    if m.mean() < 0.3:
+    grid = (np.where(mask[..., None], pts, 0) @ R.T - o) * s
+    inside = (grid > [-0.15, -0.12, -0.15]) & (grid < [width + 0.15, 2.3, depth + 0.15])
+    if inside.all(-1)[mask].mean() < 0.3:
         raise PhotoRoomError("The photos don't match these measurements. Check the sizes.")
-    P, C = P[m], C[m]
-    order = np.random.default_rng(seed).permutation(len(P))
-    _, first = np.unique(np.floor(P[order] / 0.012).astype(np.int32), axis=0, return_index=True)
-    keep = order[np.sort(first)[:MAX_POINTS]]
-    rgb = np.clip(np.round(C[keep] * 255), 0, 255).astype(np.uint8)
-    return PhotoRoom(P[keep], rgb, missing, mismatch)
+    cams = (poses[:, :3, 3] @ R.T - o) * s
+    surfaces = _surfaces(grid, mask, colors, cams, np.array([width, 2.3, depth]))
+    if sum(len(x.faces) for x in surfaces) < 500:
+        raise PhotoRoomError("The photos don't show enough of the room.")
+    return PhotoRoom(surfaces, mask.shape[2] / mask.shape[1], missing, mismatch)

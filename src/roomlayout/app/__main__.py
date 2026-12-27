@@ -8,8 +8,8 @@ The worker command can also come from ``ROOMLAYOUT_PHOTO_WORKER``. It is run as
 offers no photo room. Photos stay on this computer and are deleted after each run.
 
 API: GET /api/ping; POST /api/photoroom {"width", "depth" (m), "photos": [{"side", "data"}]}
--> {"id"}; GET /api/photoroom/ID -> {"state", ...}; GET /api/photoroom/ID/points -> bytes
-(``PhotoRoom.pack``).
+-> {"id"}; GET /api/photoroom/ID -> {"state", ...}; GET /api/photoroom/ID/mesh -> bytes
+(``PhotoRoom.pack``; its layout is in the "done" status).
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class Jobs:
         self.lock = threading.Lock()
         self.id: str | None = None
         self.status: dict[str, Any] = {}
-        self.points = b""
+        self.mesh = b""
 
     def start(self, body: dict[str, Any]) -> str:
         if not self.worker:
@@ -68,7 +68,7 @@ class Jobs:
         with self.lock:
             if self.status.get("state") == "working":
                 raise PhotoRoomError("Another photo room is still being built.")
-            self.id, self.status, self.points = uuid.uuid4().hex, {"state": "working"}, b""
+            self.id, self.status, self.mesh = uuid.uuid4().hex, {"state": "working"}, b""
         threading.Thread(target=self._run, args=(images, sides, width, depth), daemon=True).start()
         return self.id
 
@@ -87,9 +87,10 @@ class Jobs:
                     raise PhotoRoomError("The 3D model stopped with an error. See the server log.")
                 with np.load(out, allow_pickle=False) as z:
                     room = align(z["pts"], z["mask"], z["img"], z["pose"], sides, width, depth)
-            self.points = room.pack()
+            layout, self.mesh = room.pack()
             self.status = {"state": "done", "quality": room.quality, "missing": room.missing,
-                           "count": len(room.points)}  # fmt: skip
+                           "wall": room.color("walls", width, depth),
+                           "floor": room.color("floor", width, depth), **layout}  # fmt: skip
         except subprocess.TimeoutExpired:
             self.status = {"state": "failed", "error": "Building the 3D room took too long."}
         except PhotoRoomError as e:
@@ -138,8 +139,8 @@ class Handler(SimpleHTTPRequestHandler):
         if len(parts) >= 3 and parts[1] == "photoroom" and parts[2] == self.jobs.id:
             if len(parts) == 3:
                 return self._json(self.jobs.status)
-            if parts[3:] == ["points"] and self.jobs.points:
-                return self._send(self.jobs.points, "application/octet-stream")
+            if parts[3:] == ["mesh"] and self.jobs.mesh:
+                return self._send(self.jobs.mesh, "application/octet-stream")
         self._json({"error": "not found"}, 404)
 
     def do_POST(self) -> None:  # noqa: N802 - http.server API

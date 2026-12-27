@@ -28,7 +28,7 @@ photos people take themselves.
    colours, doors and windows from photos, and proposes arrangements; the page checks each
    proposal and rejects any that fail.
 4. **The photo room is an out-of-process worker** (ADR-0004, `workers/mapanything`). Its
-   cloud is stretched to the measured walls (`app/photoroom.py`), rated good, rough or
+   surfaces are stretched to the measured walls (`app/photoroom.py`), rated good, rough or
    partial, and refused when it disagrees with the tape by more than 30 %.
 
 ## Consequences

@@ -1,6 +1,6 @@
 # MapAnything worker (photo room)
 
-Turns room photos into a point cloud for `roomlayout.app`. Its own environment; never
+Turns room photos into per-pixel 3D points for `roomlayout.app`. Its own environment; never
 imported by `roomlayout` (ADR-0004). Uses the Apache-2.0 weights (4.9 GB download).
 
 ```bash
